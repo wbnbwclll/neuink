@@ -5,11 +5,13 @@ use std::{
 };
 
 use neuink_config::LlmProfile;
-use neuink_domain::{build_document_outline, EntryId, SegmentUid, TagId, TagMeta};
+use neuink_domain::{build_document_outline, EntryId, SegmentType, SegmentUid, TagId, TagMeta};
 use neuink_search::SearchMode;
 use neuink_workspace::Workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::services::segment_visual::resolve_segment_visual_from_loaded;
 
 use super::sciverse::{
     assistant_tools_enabled, sciverse_agentic_search, sciverse_meta_catalog, sciverse_meta_search,
@@ -104,6 +106,11 @@ pub struct ReadSegmentContentResponse {
     pub segment_uid: SegmentUid,
     pub page_idx: u32,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_type: Option<SegmentType>,
+    pub has_image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -636,6 +643,9 @@ fn read_segment_content_from_workspace(
     let segment = workspace
         .resolve_source_segment(&entry_id, &segment_uid)
         .map_err(|error| error.to_string())?;
+    let visual = resolve_segment_visual_from_loaded(workspace, &entry, &segment);
+    let image_id = visual.image_id();
+    let has_image = image_id.is_some();
 
     Ok(ReadSegmentContentResponse {
         entry_id,
@@ -643,6 +653,9 @@ fn read_segment_content_from_workspace(
         segment_uid: segment.uid,
         page_idx: segment.page_idx,
         text: segment.markdown.unwrap_or(segment.text),
+        segment_type: Some(visual.segment_type),
+        has_image,
+        image_id,
     })
 }
 
@@ -900,4 +913,80 @@ async fn complete_tag_chat(
     }
     let payload = response.text().await.map_err(|error| error.to_string())?;
     crate::commands::llm_http::parse_chat_response(profile.api_protocol, &payload)
+}
+
+#[cfg(test)]
+mod read_segment_content_tests {
+    use super::*;
+    use neuink_domain::SourceSegment;
+
+    #[test]
+    fn read_segment_content_exposes_visual_image_id_for_figure_and_caption_siblings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workspace = Workspace::create(dir.path()).expect("workspace");
+        let entry = workspace.create_entry("Vision Paper").expect("entry");
+        let images_dir = workspace
+            .layout()
+            .entry_mineru_output_dir(&entry.id)
+            .join("images");
+        std::fs::create_dir_all(&images_dir).expect("images dir");
+        std::fs::write(images_dir.join("fig2.png"), b"fake-png-bytes").expect("write png");
+
+        let figure = SourceSegment::new(
+            SegmentType::Figure,
+            1,
+            Some([100.0, 100.0, 900.0, 500.0]),
+            "images/fig2.png".to_string(),
+        )
+        .with_asset_path(Some("images/fig2.png".to_string()))
+        .with_mineru_metadata(Some("image".into()), None, Some("body".into()))
+        .with_relation_groups(None, Some("group-fig-2".into()));
+
+        let caption = SourceSegment::new(
+            SegmentType::Paragraph,
+            1,
+            Some([100.0, 510.0, 900.0, 580.0]),
+            "Figure 2: Encoder overview.".to_string(),
+        )
+        .with_mineru_metadata(Some("image".into()), None, Some("caption".into()))
+        .with_relation_groups(None, Some("group-fig-2".into()));
+
+        let paragraph = SourceSegment::new(
+            SegmentType::Paragraph,
+            0,
+            None,
+            "Plain introduction paragraph.".to_string(),
+        );
+
+        let fig_uid = figure.uid.clone();
+        let cap_uid = caption.uid.clone();
+        let para_uid = paragraph.uid.clone();
+        workspace
+            .write_segments(&entry.id, &[figure, caption, paragraph])
+            .expect("segments");
+
+        let fig_res = read_segment_content_from_workspace(&workspace, entry.id.clone(), fig_uid.clone())
+            .expect("figure content");
+        assert!(fig_res.has_image);
+        assert_eq!(fig_res.segment_type, Some(SegmentType::Figure));
+        assert_eq!(
+            fig_res.image_id.as_deref(),
+            Some(format!("seg:{}:{}", entry.id, fig_uid).as_str())
+        );
+
+        let cap_res = read_segment_content_from_workspace(&workspace, entry.id.clone(), cap_uid.clone())
+            .expect("caption content");
+        assert!(cap_res.has_image);
+        assert_eq!(cap_res.segment_type, Some(SegmentType::Figure));
+        assert_eq!(
+            cap_res.image_id.as_deref(),
+            Some(format!("seg:{}:{}", entry.id, cap_uid).as_str())
+        );
+
+        let para_res =
+            read_segment_content_from_workspace(&workspace, entry.id.clone(), para_uid).expect("para");
+        assert!(!para_res.has_image);
+        assert_eq!(para_res.segment_type, Some(SegmentType::Paragraph));
+        assert!(para_res.image_id.is_none());
+    }
 }

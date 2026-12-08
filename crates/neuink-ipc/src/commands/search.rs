@@ -28,7 +28,7 @@ pub mod unified;
 pub mod rerank_stage;
 mod multivector_stage;
 pub mod visual;
-pub mod page_render;
+pub use crate::services::pdf_render as page_render;
 pub mod recommended_rerank_models;
 pub mod recommended_visual_models;
 pub mod recommended_text_models;
