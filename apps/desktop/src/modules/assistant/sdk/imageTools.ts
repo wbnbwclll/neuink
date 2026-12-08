@@ -100,7 +100,7 @@ export function createImageReadTool(options: {
 
   return tool({
     description:
-      'Read an attached conversation image or a paper figure/table/formula image on demand. For conversation images, check <image_indexes> first and call only when visual details are needed. For paper segments carrying an `image_id` (e.g. `seg:...`) in <workspace_context> pinned_segments, read_context_reference, or read_segment_content, call this directly to inspect pixels. Omit `region` for the full image (bounded size); pass `region: [x1, y1, x2, y2]` in normalized 0–1000 coordinates (top-left [0,0] to bottom-right [1000,1000]) to zoom into a specific area.',
+      'Read an attached conversation image or a paper figure/table/formula image on demand. For conversation images, check <image_indexes> first and call only when visual details are needed. For paper segments carrying an `image_id` (e.g. `seg:...`) in <workspace_context> pinned_segments, read_context_reference, read_segment_content, or read_entry_assistant_context, call this directly to inspect pixels. Omit `region` for the full image (bounded size); pass `region: [x1, y1, x2, y2]` in normalized 0–1000 coordinates (top-left [0,0] to bottom-right [1000,1000]) to zoom into a specific area.',
     inputSchema: jsonSchema<ReadImageToolInput>({
       type: 'object',
       additionalProperties: false,
@@ -111,7 +111,7 @@ export function createImageReadTool(options: {
           minLength: 1,
           maxLength: 160,
           description:
-            'The image_id from <attached_images>, <image_indexes>, <workspace_context> pinned_segments, read_context_reference, read_segment_content, or a compaction summary.'
+            'The image_id from <attached_images>, <image_indexes>, <workspace_context> pinned_segments, read_context_reference, read_segment_content, read_entry_assistant_context, or a compaction summary.'
         },
         region: {
           type: 'array',

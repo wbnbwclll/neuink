@@ -340,20 +340,16 @@ fn resolve_entry_pdf_path(workspace: &Workspace, entry_id: &EntryId) -> Option<P
     None
 }
 
-/// Resolves authoritative visual metadata and pixel sources for an already-loaded segment.
-/// Never trusts caller-supplied file paths: reads exclusively from authoritative workspace data.
-pub fn resolve_segment_visual_from_loaded(
+/// Resolves authoritative visual metadata and pixel sources using an already-loaded
+/// entry, segment, and optional sibling segment slice (zero extra disk reads for segments.json).
+pub fn resolve_segment_visual_with_segments(
     workspace: &Workspace,
     entry: &EntryMeta,
     target: &SourceSegment,
+    segments: &[SourceSegment],
 ) -> ResolvedSegmentVisual {
     let entry_id = &entry.id;
-    let segments = if target.visual_group_id.is_some() {
-        workspace.read_segments(entry_id).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let visual = resolve_visual_sibling(target, &segments);
+    let visual = resolve_visual_sibling(target, segments);
 
     let asset_path = segment_asset_path(visual).or_else(|| segment_asset_path(target));
     let mut sources = Vec::new();
@@ -392,7 +388,7 @@ pub fn resolve_segment_visual_from_loaded(
         }
     }
 
-    let quote = pick_quote(target, visual, &segments);
+    let quote = pick_quote(target, visual, segments);
     ResolvedSegmentVisual {
         entry_id: entry.id.clone(),
         entry_title: entry.title.clone(),
@@ -403,6 +399,21 @@ pub fn resolve_segment_visual_from_loaded(
         quote,
         sources,
     }
+}
+
+/// Resolves authoritative visual metadata and pixel sources for an already-loaded segment.
+/// Never trusts caller-supplied file paths: reads exclusively from authoritative workspace data.
+pub fn resolve_segment_visual_from_loaded(
+    workspace: &Workspace,
+    entry: &EntryMeta,
+    target: &SourceSegment,
+) -> ResolvedSegmentVisual {
+    let segments = if target.visual_group_id.is_some() {
+        workspace.read_segments(&entry.id).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    resolve_segment_visual_with_segments(workspace, entry, target, &segments)
 }
 
 /// Resolves authoritative visual metadata and pixel sources for a workspace segment.

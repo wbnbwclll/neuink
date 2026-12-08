@@ -11,7 +11,9 @@ use neuink_workspace::Workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::services::segment_visual::resolve_segment_visual_from_loaded;
+use crate::services::segment_visual::{
+    resolve_segment_visual_from_loaded, resolve_segment_visual_with_segments,
+};
 
 use super::sciverse::{
     assistant_tools_enabled, sciverse_agentic_search, sciverse_meta_catalog, sciverse_meta_search,
@@ -191,7 +193,7 @@ pub fn list_tools<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Vec<ToolDescri
         },
         ToolDescriptor {
             name: "read_segment_content".to_string(),
-            description: "Read the full text and page for one PDF source segment.".to_string(),
+            description: "Read the full text, page, and visual image_id (when available for figures, tables, or formulas) for one PDF source segment.".to_string(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -697,8 +699,8 @@ fn read_entry_assistant_context_from_workspace(
 
     let mut seen_logical_segment_uids = HashSet::new();
     let mut source_index = 0usize;
-    for segment in segments.into_iter() {
-        let logical_segment_key = logical_segment_uid(&segment);
+    for segment in &segments {
+        let logical_segment_key = logical_segment_uid(segment);
         if !seen_logical_segment_uids.insert(logical_segment_key) {
             continue;
         }
@@ -708,13 +710,47 @@ fn read_entry_assistant_context_from_workspace(
         }
 
         let source_segment_uid = segment.uid.clone();
-        let text = segment.markdown.unwrap_or(segment.text);
+        let text = segment
+            .markdown
+            .clone()
+            .unwrap_or_else(|| segment.text.clone());
+        let is_caption_or_footnote = matches!(
+            segment.block_role.as_deref(),
+            Some("caption") | Some("footnote")
+        );
+        let is_visual_candidate = !is_caption_or_footnote
+            && (matches!(
+                segment.segment_type,
+                SegmentType::Figure | SegmentType::Table | SegmentType::Math
+            ) || segment.asset_path.is_some());
+        let visual_tag = if is_visual_candidate {
+            let visual =
+                resolve_segment_visual_with_segments(workspace, &entry, segment, &segments);
+            visual.image_id().map(|image_id| {
+                let kind = match visual.segment_type {
+                    SegmentType::Figure => "figure",
+                    SegmentType::Table => "table",
+                    SegmentType::Math => "math",
+                    _ => "visual",
+                };
+                (kind, image_id)
+            })
+        } else {
+            None
+        };
         source_index += 1;
         let marker = format!("S{}", source_index);
-        markdown.push_str(&format!(
-            "\n[{}] segment_uid: {}\n{}\n",
-            marker, source_segment_uid, text
-        ));
+        if let Some((kind, image_id)) = visual_tag {
+            markdown.push_str(&format!(
+                "\n[{}] segment_uid: {} | type: {} | image_id: {}\n{}\n",
+                marker, source_segment_uid, kind, image_id, text
+            ));
+        } else {
+            markdown.push_str(&format!(
+                "\n[{}] segment_uid: {}\n{}\n",
+                marker, source_segment_uid, text
+            ));
+        }
         sources.push(EntryAssistantSource {
             entry_id: entry_id.clone(),
             entry_title: entry.title.clone(),
@@ -988,5 +1024,21 @@ mod read_segment_content_tests {
         assert!(!para_res.has_image);
         assert_eq!(para_res.segment_type, Some(SegmentType::Paragraph));
         assert!(para_res.image_id.is_none());
+
+        // Full-paper assistant context annotates the visual body with `| type: figure | image_id: seg:...`
+        // without duplicating image_id onto its adjacent caption or ordinary paragraphs.
+        let full_ctx = read_entry_assistant_context_from_workspace(&workspace, entry.id.clone())
+            .expect("full context");
+        let expected_tag = format!(
+            "segment_uid: {} | type: figure | image_id: seg:{}:{}",
+            fig_uid, entry.id, fig_uid
+        );
+        assert!(full_ctx.markdown.contains(&expected_tag));
+        assert!(!full_ctx
+            .markdown
+            .contains(&format!("image_id: seg:{}:{}", entry.id, cap_uid)));
+        assert!(full_ctx
+            .markdown
+            .contains("Plain introduction paragraph."));
     }
 }
